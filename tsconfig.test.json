@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".test-build",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "incremental": false,
+    "plugins": [],
+    "noEmitOnError": true
+  },
+  "include": ["scripts/test-engine.ts", "src/lib/analysis/**/*.ts"],
+  "exclude": ["node_modules", ".next"]
+}

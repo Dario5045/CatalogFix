@@ -1,0 +1,8 @@
+# Variables para `wrangler pages dev` (copia este archivo a `.dev.vars`).
+# En producción se configuran en Cloudflare Pages → Settings → Environment variables.
+
+QVAPAY_APP_ID=
+QVAPAY_APP_SECRET=
+ENTITLEMENT_SECRET=
+# NEXT_PUBLIC_SITE_URL=http://localhost:8788
+# CATALOGFIX_DEMO_MODE=
