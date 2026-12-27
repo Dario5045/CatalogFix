@@ -284,9 +284,8 @@ El repositorio está publicado en GitHub (**https://github.com/Dario5045/Catalog
 El workflow [`.github/workflows/deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) se ejecuta en cada `push` a `main` (y a mano con *Run workflow*):
 
 1. `npm install`, `npm run typecheck` y `npm run test:engine`. Se usa `npm install` (no `npm ci`) porque el lockfile se generó en Windows y no incluye algunos paquetes opcionales de otras plataformas; el runner resuelve los que necesita Linux.
-2. Instala solo en el runner `@cloudflare/next-on-pages@1.13.15`, `vercel@47.0.4` y `wrangler@4.177.0` (no toca `package.json` ni el lockfile).
-3. `next-on-pages` genera `.vercel/output/static` con las funciones Edge.
-4. `wrangler pages deploy .vercel/output/static --project-name=catalogfix --branch=main` publica la nueva versión.
+2. Ejecuta `npx --yes --package=@cloudflare/next-on-pages@1.13.15 --package=vercel@47.0.4 next-on-pages`, que genera `.vercel/output/static` con las funciones Edge. Las herramientas se ejecutan desde la caché de `npx` (fuera de `node_modules`), porque el `vercel build` interno hace su propio `npm install` y eliminaría paquetes instalados solo para el build.
+3. Publica con `npx --yes wrangler@4.177.0 pages deploy .vercel/output/static --project-name=catalogfix --branch=main`.
 
 Secretos del repositorio (GitHub → Settings → Secrets and variables → Actions):
 
