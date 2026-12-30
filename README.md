@@ -227,8 +227,13 @@ Los planes Pro y Business se pagan con **QvaPay** (saldo QvaPay o criptomonedas)
 
 ### Configurar QvaPay
 
-1. Crea una app en <https://www.qvapay.com/dev> y copia su `app-id` y `app-secret`.
-2. Copia `.env.example` a `.env.local` y rellena:
+1. Crea una app en <https://www.qvapay.com/dev>. En el formulario de creación usa estos valores:
+   - **URL de la aplicación:** `https://catalogfix-2dw.pages.dev/`
+   - **Descripción:** `CatalogFix: analiza, corrige y exporta catálogos CSV/Excel listos para importar en Shopify y WooCommerce. Planes Pro y Business (prepago de 30 o 365 días).`
+   - **URL Callback (Webhook):** `https://catalogfix-2dw.pages.dev/api/qvapay/webhook` (QvaPay exige el campo, pero CatalogFix no usa webhooks: el pago se verifica consultando la transacción real).
+   - **URL de Éxito:** `https://catalogfix-2dw.pages.dev/app`
+   - **URL de Cancelación:** `https://catalogfix-2dw.pages.dev/app`
+2. Copia el `app-id` y el `app-secret` que te da QvaPay. En producción (Cloudflare Pages → proyecto `catalogfix` → Settings → Variables and Secrets) añade `QVAPAY_APP_ID` y `QVAPAY_APP_SECRET` como secretos; en local, copia `.env.example` a `.env.local` y rellena:
 
 ```bash
 QVAPAY_APP_ID=tu_app_id
@@ -251,6 +256,7 @@ Sin `QVAPAY_APP_ID` ni `QVAPAY_APP_SECRET` no se pueden crear facturas (`503 pay
 | `/api/qvapay/checkout` | `POST` | Valida `{ plan, billing }`, crea la factura en QvaPay (`POST /v2/create_invoice`) con importe y `remote_id` propios y devuelve `payUrl` + `checkoutToken` firmado (HMAC-SHA256, 7 días). |
 | `/api/qvapay/checkout/status` | `POST` | Con el `checkoutToken`, consulta la transacción real en QvaPay (`POST /v2/transactions/{uuid}`). Solo si `status === "paid"`, el importe y el `remote_id` coinciden con los del token, emite un **entitlement** firmado. |
 | `/api/qvapay/entitlement` | `POST` | Verifica firma y caducidad del entitlement guardado en el navegador. |
+| `/api/qvapay/webhook` | `POST` / `GET` | Callback exigido por QvaPay al crear la app. No activa planes ni procesa el cuerpo: solo confirma la recepción (204). El pago se sigue verificando por consulta a QvaPay. |
 
 1. El usuario pulsa «Elegir Pro/Business» (landing) o «Mejorar plan» / una función bloqueada (app). Se abre el modal de checkout, que crea la factura.
 2. «Pagar con QvaPay» abre `https://www.qvapay.com/pay/{uuid}` en otra pestaña. El modal sondea el estado cada 5 s mientras la factura siga pendiente.
