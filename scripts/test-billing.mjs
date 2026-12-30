@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -550,17 +551,35 @@ async function phaseUnconfigured() {
 /* ----------------------------------- Main ----------------------------------- */
 
 async function main() {
-  // El puerto de la app debe estar libre antes de empezar.
-  await new Promise((resolve, reject) => {
-    mockServer.once('error', reject);
-    mockServer.listen(MOCK_PORT, '127.0.0.1', resolve);
-  });
+  // `next start` carga .env.local aunque el test borre las variables de entorno.
+  // Para que la fase sin credenciales sea determinista, los archivos de entorno
+  // locales se apartan durante la prueba y se restauran al terminar.
+  const envFiles = ['.env.local', '.env.production.local', '.env.production', '.env'];
+  const hiddenEnvFiles = [];
+  for (const name of envFiles) {
+    const from = path.join(ROOT, name);
+    const to = path.join(ROOT, `${name}.test-backup-${process.pid}`);
+    if (fs.existsSync(from)) {
+      fs.renameSync(from, to);
+      hiddenEnvFiles.push({ from, to });
+    }
+  }
 
+  // El puerto de la app debe estar libre antes de empezar.
+  let mockListening = false;
   try {
+    await new Promise((resolve, reject) => {
+      mockServer.once('error', reject);
+      mockServer.listen(MOCK_PORT, '127.0.0.1', resolve);
+    });
+    mockListening = true;
     await phaseConfigured();
     await phaseUnconfigured();
   } finally {
-    await new Promise((resolve) => mockServer.close(resolve));
+    if (mockListening) await new Promise((resolve) => mockServer.close(resolve));
+    for (const { from, to } of hiddenEnvFiles.reverse()) {
+      if (fs.existsSync(to)) fs.renameSync(to, from);
+    }
   }
 
   console.log(`\n${passed} pruebas de facturación superadas.`);
