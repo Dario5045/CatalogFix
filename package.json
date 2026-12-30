@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:engine": "tsc -p tsconfig.test.json && node .test-build/scripts/test-engine.js",
     "test:billing": "node scripts/test-billing.mjs",
+    "test:security": "node scripts/test-security.mjs",
     "pages:build": "npx --yes --package=@cloudflare/next-on-pages@1.13.15 --package=vercel@47.0.4 next-on-pages",
     "pages:deploy": "npx --yes wrangler@4.177.0 pages deploy .vercel/output/static --project-name=catalogfix --branch=main"
   },

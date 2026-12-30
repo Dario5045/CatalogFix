@@ -74,6 +74,7 @@ Para **cobrar de verdad** con QvaPay necesitas credenciales de una app propia; c
 | `npm run typecheck` | Comprobación de tipos (`tsc --noEmit`) |
 | `npm run test:engine` | Pruebas del motor de análisis, corrección y exportación |
 | `npm run test:billing` | Prueba de integración del pago con un QvaPay simulado (requiere `npm run build` previo) |
+| `npm run test:security` | Pruebas de seguridad: cabeceras, límites de peticiones, manipulación de precios y tokens (requiere `npm run build` previo) |
 | `npm run pages:build` | Build para Cloudflare Pages con `@cloudflare/next-on-pages` (vía `npx`) |
 | `npm run pages:deploy` | Publica `.vercel/output/static` en Cloudflare Pages (vía `npx wrangler`) |
 
@@ -85,11 +86,13 @@ Para **cobrar de verdad** con QvaPay necesitas credenciales de una app propia; c
 CatalogFix/
 ├── scripts/
 │   ├── test-engine.ts          # Pruebas del motor sin navegador
-│   └── test-billing.mjs        # Integración del pago (QvaPay simulado + build)
+│   ├── test-billing.mjs        # Integración del pago (QvaPay simulado + build)
+│   └── test-security.mjs       # Seguridad: cabeceras, rate limit, precios y tokens
 ├── .github/workflows/
 │   └── deploy-cloudflare.yml   # CI: build con next-on-pages y deploy a Cloudflare Pages
 ├── public/
-│   └── catalogfix-icon.png     # Icono de la marca (256×256, PNG con transparencia)
+│   ├── catalogfix-icon.png     # Icono de la marca (256×256, PNG con transparencia)
+│   └── _headers                # Cabeceras de seguridad para archivos estáticos (Cloudflare Pages)
 ├── src/
 │   ├── app/
 │   │   ├── layout.tsx          # Fuentes, providers de i18n y plan
@@ -100,7 +103,8 @@ CatalogFix/
 │   │   ├── not-found.tsx       # Página 404 (Edge Runtime)
 │   │   ├── fonts/              # Inter y Plus Jakarta Sans variables (next/font/local)
 │   │   ├── app/page.tsx        # Analizador
-│   │   └── api/qvapay/         # Route handlers de pago: config, checkout, checkout/status, entitlement
+│   │   └── api/qvapay/         # Route handlers de pago: config, checkout, checkout/status, entitlement, webhook
+│   ├── middleware.ts           # Cabeceras de seguridad (CSP, nosniff, anti-clickjacking…) en todas las respuestas
 │   ├── components/
 │   │   ├── landing/            # Navbar, Hero, HeroMock, Features, HowItWorks, Pricing, Faq, CtaBand, Footer
 │   │   ├── app/                # Workspace, UploadPanel, SummaryCards, IssuesPanel, PreviewTable, FixesPanel, ExportPanel, UpgradeModal
@@ -127,7 +131,8 @@ CatalogFix/
 │       │   ├── server.ts       # Cliente QvaPay (solo servidor): facturas y transacciones
 │       │   ├── tokens.ts       # Tokens HMAC de checkout y entitlement (solo servidor)
 │       │   ├── types.ts        # Tipos compartidos cliente/servidor
-│       │   └── http.ts         # Utilidades de los route handlers
+│       │   ├── http.ts         # Validación de JSON, mismo origen y errores sin caché
+│       │   └── rate-limit.ts   # Límite de peticiones por IP (checkout, estado, entitlement)
 │       ├── plans.ts            # Planes, límites, precios y claves de localStorage
 │       ├── format.ts           # Formato de fechas de vigencia del plan
 │       └── cn.ts               # Utilidad de clases
@@ -270,7 +275,19 @@ Detalles importantes:
 - La activación es **por navegador** (no hay cuentas ni base de datos). Si se borra el almacenamiento o se cambia de dispositivo, hay que volver a pagar; para multidispositivo haría falta autenticación + base de datos.
 - Cambiar `ENTITLEMENT_SECRET` (o `QVAPAY_APP_SECRET` si se usa el secreto derivado) invalida las licencias ya emitidas.
 - Límite de QvaPay: 120 peticiones/minuto por app. Ante un `429` la UI muestra «demasiadas solicitudes» y permite reintentar.
-- **Estado:** el flujo está verificado de extremo a extremo contra un QvaPay simulado (`scripts/test-billing.mjs`), no contra la API real. Antes de cobrar en producción, prueba una factura real en QvaPay.
+- **Estado:** el flujo está verificado de extremo a extremo contra un QvaPay simulado (`scripts/test-billing.mjs`). Contra la API real de QvaPay se ha comprobado la creación de factura y la consulta de una factura pendiente; la transición `paid → activar plan` solo se ha recorrido contra el simulador. Antes de cobrar en producción, haz una compra real de prueba.
+
+### Seguridad de la integración de pagos
+
+- **El precio y el identificador de compra se calculan siempre en el servidor** (`src/lib/plans.ts` y `crypto.randomUUID()`); cualquier `amount`, `price`, `products` o `remote_id` que envíe el cliente se ignora.
+- **Solo se activa un plan si QvaPay confirma `status: "paid"`** al consultar la transacción real, y el importe, `remote_id` y `uuid` deben coincidir exactamente con los del checkout firmado. El webhook no procesa pagos.
+- **Tokens firmados con HMAC-SHA256** (Web Crypto, comparación en tiempo constante) y `typ` obligatorio: un token de checkout no sirve como entitlement ni al revés. La caducidad del entitlement se calcula desde la creación de la factura, por lo que reconsultar una compra pagada no lo renueva.
+- **Rutas de pago endurecidas**: solo aceptan `Content-Type: application/json`, rechazan peticiones de otro origen (`Origin`/`Sec-Fetch-Site`), limitan el cuerpo a 4 KB y aplican un límite de peticiones por IP (`src/lib/qvapay/rate-limit.ts`: checkout 20/10 min, estado y entitlement 120/min, con `429` + `Retry-After`). El límite es por isolate de Cloudflare (best-effort); para un límite distribuido haría falta KV/Durable Objects o una regla de WAF.
+- **Cabeceras de seguridad** (`src/middleware.ts` + `public/_headers`): CSP sin scripts de terceros, `X-Content-Type-Options`, `X-Frame-Options: DENY` + `frame-ancestors 'none'` (anti-clickjacking), `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` y HSTS. `X-Powered-By` desactivado.
+- **Secretos**: `QVAPAY_APP_ID`, `QVAPAY_APP_SECRET` y `ENTITLEMENT_SECRET` solo existen como secretos del servidor (Cloudflare Pages); nunca llegan al navegador. Los errores de la API devuelven códigos genéricos sin detalles internos.
+- **Pruebas**: `npm run test:billing` (20 pruebas del flujo de pago) y `npm run test:security` (12 pruebas de cabeceras, CORS, `text/plain`, cuerpos enormes, precio manipulado, tokens falsos y límites de peticiones).
+
+Límites conocidos (por diseño, al no haber cuentas ni servidor de catálogos): la licencia vive en `localStorage` y el procesamiento de archivos ocurre en el navegador, así que una persona con conocimientos técnicos podría manipular el código del cliente o copiar su token a otro navegador. Los límites de peticiones son por isolate. Para cerrar esas brechas haría falta autenticación con base de datos y procesamiento en servidor.
 
 ### Modo demo (respaldo sin credenciales)
 
@@ -289,7 +306,7 @@ El repositorio está publicado en GitHub (**https://github.com/Dario5045/Catalog
 
 El workflow [`.github/workflows/deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) se ejecuta en cada `push` a `main` (y a mano con *Run workflow*):
 
-1. `npm install`, `npm run typecheck`, `npm run test:engine`, `npm run build` y `npm run test:billing` (20 pruebas de integración del pago contra un QvaPay simulado). Se usa `npm install` (no `npm ci`) porque el lockfile se generó en Windows y no incluye algunos paquetes opcionales de otras plataformas; el runner resuelve los que necesita Linux.
+1. `npm install`, `npm run typecheck`, `npm run test:engine`, `npm run build`, `npm run test:billing` (20 pruebas de integración del pago contra un QvaPay simulado) y `npm run test:security` (12 pruebas de seguridad). Se usa `npm install` (no `npm ci`) porque el lockfile se generó en Windows y no incluye algunos paquetes opcionales de otras plataformas; el runner resuelve los que necesita Linux.
 2. Ejecuta `npx --yes --package=@cloudflare/next-on-pages@1.13.15 --package=vercel@47.0.4 next-on-pages`, que genera `.vercel/output/static` con las funciones Edge. Las herramientas se ejecutan desde la caché de `npx` (fuera de `node_modules`), porque el `vercel build` interno hace su propio `npm install` y eliminaría paquetes instalados solo para el build.
 3. Publica con `npx --yes wrangler@4.177.0 pages deploy .vercel/output/static --project-name=catalogfix --branch=main`.
 
@@ -354,7 +371,13 @@ Cubren normalización y parseo de valores, detección de columnas (incluidas pla
 npm run build && npm run test:billing
 ```
 
-`test:billing` levanta un QvaPay simulado en el puerto 4000, arranca el build en los puertos 3100–3102 y comprueba: configuración, validación del checkout, importe fijado en servidor, sondeo pendiente, rechazo por importe incorrecto, manipulación de tokens, emisión y verificación de entitlements (30/365 días), cancelación, rate limit y comportamiento sin credenciales. Los puertos 3100, 3101, 3102 y 4000 deben estar libres.
+`test:billing` levanta un QvaPay simulado, arranca el build en los puertos 3100 y 3101 y comprueba: configuración, validación del checkout, importe fijado en servidor, sondeo pendiente, rechazo por importe incorrecto, manipulación de tokens, emisión y verificación de entitlements (30/365 días), cancelación, rate limit y comportamiento sin credenciales.
+
+```bash
+npm run build && npm run test:security
+```
+
+`test:security` arranca el build en el puerto 3102 contra un QvaPay simulado en el 3998 y comprueba: cabeceras de seguridad (CSP, `nosniff`, anti-clickjacking, HSTS…), ausencia de CORS y de fuga de secretos, rechazo de `text/plain` y de peticiones de otro origen, límite de tamaño y JSON inválido, que el importe y el `remote_id` se fijan en el servidor aunque el cliente los manipule, límites de peticiones por IP (checkout y estado), tokens falsos y que el webhook no procesa pagos. Los puertos 3102 y 3998 deben estar libres.
 
 ---
 

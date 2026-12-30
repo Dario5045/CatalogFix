@@ -8,7 +8,13 @@ import {
   QvapayApiError,
 } from '@/lib/qvapay/server';
 import { CHECKOUT_TOKEN_TTL_SECONDS, createCheckoutToken } from '@/lib/qvapay/tokens';
-import { NO_STORE_HEADERS, readJsonObject } from '@/lib/qvapay/http';
+import {
+  isSameOriginRequest,
+  jsonError,
+  NO_STORE_HEADERS,
+  readJsonObject,
+} from '@/lib/qvapay/http';
+import { CHECKOUT_RATE_LIMIT, checkRateLimit } from '@/lib/qvapay/rate-limit';
 import type { BillingPeriod, PaidPlanId } from '@/lib/plans';
 import type { CheckoutSession } from '@/lib/qvapay/types';
 
@@ -27,21 +33,35 @@ function isBillingPeriod(value: unknown): value is BillingPeriod {
  * POST /api/qvapay/checkout
  * Body: { plan: 'pro' | 'business', billing: 'monthly' | 'yearly' }
  * Crea una factura en QvaPay y devuelve su URL de pago más un token firmado
- * para consultar el estado. El importe se calcula siempre en el servidor.
+ * para consultar el estado. El importe se calcula siempre en el servidor a
+ * partir de `src/lib/plans.ts`: cualquier `amount`, `price` o `remote_id` que
+ * envíe el cliente se ignora.
  */
 export async function POST(request: Request) {
   if (!getBillingConfig().qvapayEnabled) {
-    return NextResponse.json({ error: 'payments_not_configured' }, { status: 503, headers: NO_STORE_HEADERS });
+    return jsonError(503, 'payments_not_configured');
+  }
+  if (!isSameOriginRequest(request)) {
+    return jsonError(403, 'forbidden_origin');
   }
 
-  const body = await readJsonObject(request);
-  if (!body || !isPaidPlan(body.plan) || !isBillingPeriod(body.billing)) {
-    return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE_HEADERS });
+  const rate = checkRateLimit(request, CHECKOUT_RATE_LIMIT);
+  if (!rate.allowed) {
+    return jsonError(429, 'rate_limited', { 'Retry-After': String(rate.retryAfterSeconds) });
+  }
+
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) {
+    return jsonError(parsed.status, parsed.error);
+  }
+  const body = parsed.data;
+  if (!isPaidPlan(body.plan) || !isBillingPeriod(body.billing)) {
+    return jsonError(400, 'invalid_request');
   }
 
   const secret = await getSigningSecretOrNull();
   if (!secret) {
-    return NextResponse.json({ error: 'payments_not_configured' }, { status: 503, headers: NO_STORE_HEADERS });
+    return jsonError(503, 'payments_not_configured');
   }
 
   const amount = getPlanAmount(body.plan, body.billing);
@@ -85,11 +105,11 @@ export async function POST(request: Request) {
     if (error instanceof QvapayApiError) {
       console.error('[qvapay/checkout]', error.status, error.code, error.message);
       if (error.status === 429) {
-        return NextResponse.json({ error: 'rate_limited' }, { status: 429, headers: NO_STORE_HEADERS });
+        return jsonError(429, 'rate_limited', { 'Retry-After': '30' });
       }
-      return NextResponse.json({ error: 'qvapay_error' }, { status: 502, headers: NO_STORE_HEADERS });
+      return jsonError(502, 'qvapay_error');
     }
     console.error('[qvapay/checkout] Error inesperado', error);
-    return NextResponse.json({ error: 'internal_error' }, { status: 500, headers: NO_STORE_HEADERS });
+    return jsonError(500, 'internal_error');
   }
 }

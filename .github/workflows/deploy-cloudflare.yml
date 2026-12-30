@@ -45,6 +45,9 @@ jobs:
       - name: Pruebas del flujo de pago (QvaPay simulado)
         run: npm run test:billing
 
+      - name: Pruebas de seguridad (cabeceras, abuso y manipulación de pagos)
+        run: npm run test:security
+
       # Las herramientas de Cloudflare se ejecutan con `npx` (fuera de
       # node_modules del proyecto): el `vercel build` interno ejecuta su propio
       # `npm install` y eliminaría las herramientas instaladas localmente.

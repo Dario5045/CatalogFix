@@ -6,7 +6,13 @@ import {
   QvapayApiError,
 } from '@/lib/qvapay/server';
 import { issueEntitlement, verifyCheckoutToken } from '@/lib/qvapay/tokens';
-import { NO_STORE_HEADERS, readJsonObject } from '@/lib/qvapay/http';
+import {
+  isSameOriginRequest,
+  jsonError,
+  NO_STORE_HEADERS,
+  readJsonObject,
+} from '@/lib/qvapay/http';
+import { STATUS_RATE_LIMIT, checkRateLimit } from '@/lib/qvapay/rate-limit';
 import type { CheckoutStatusResult } from '@/lib/qvapay/types';
 
 export const runtime = 'edge';
@@ -21,22 +27,34 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: Request) {
   if (!getBillingConfig().qvapayEnabled) {
-    return NextResponse.json({ error: 'payments_not_configured' }, { status: 503, headers: NO_STORE_HEADERS });
+    return jsonError(503, 'payments_not_configured');
+  }
+  if (!isSameOriginRequest(request)) {
+    return jsonError(403, 'forbidden_origin');
   }
 
-  const body = await readJsonObject(request);
-  if (!body || typeof body.checkoutToken !== 'string') {
-    return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE_HEADERS });
+  const rate = checkRateLimit(request, STATUS_RATE_LIMIT);
+  if (!rate.allowed) {
+    return jsonError(429, 'rate_limited', { 'Retry-After': String(rate.retryAfterSeconds) });
+  }
+
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) {
+    return jsonError(parsed.status, parsed.error);
+  }
+  const body = parsed.data;
+  if (typeof body.checkoutToken !== 'string') {
+    return jsonError(400, 'invalid_request');
   }
 
   const secret = await getSigningSecretOrNull();
   if (!secret) {
-    return NextResponse.json({ error: 'payments_not_configured' }, { status: 503, headers: NO_STORE_HEADERS });
+    return jsonError(503, 'payments_not_configured');
   }
 
   const claims = await verifyCheckoutToken(body.checkoutToken, secret);
   if (!claims) {
-    return NextResponse.json({ error: 'invalid_checkout' }, { status: 401, headers: NO_STORE_HEADERS });
+    return jsonError(401, 'invalid_checkout');
   }
 
   let transaction;
@@ -46,15 +64,15 @@ export async function POST(request: Request) {
     if (error instanceof QvapayApiError) {
       console.error('[qvapay/status]', error.status, error.code, error.message);
       if (error.status === 404) {
-        return NextResponse.json({ error: 'transaction_not_found' }, { status: 404, headers: NO_STORE_HEADERS });
+        return jsonError(404, 'transaction_not_found');
       }
       if (error.status === 429) {
-        return NextResponse.json({ error: 'rate_limited' }, { status: 429, headers: NO_STORE_HEADERS });
+        return jsonError(429, 'rate_limited', { 'Retry-After': '30' });
       }
-      return NextResponse.json({ error: 'qvapay_error' }, { status: 502, headers: NO_STORE_HEADERS });
+      return jsonError(502, 'qvapay_error');
     }
     console.error('[qvapay/status] Error inesperado', error);
-    return NextResponse.json({ error: 'internal_error' }, { status: 500, headers: NO_STORE_HEADERS });
+    return jsonError(500, 'internal_error');
   }
 
   // La transacción consultada debe ser exactamente la que se creó para este
@@ -70,7 +88,7 @@ export async function POST(request: Request) {
       remoteMatches,
       uuidMatches,
     });
-    return NextResponse.json({ error: 'verification_failed' }, { status: 409, headers: NO_STORE_HEADERS });
+    return jsonError(409, 'verification_failed');
   }
 
   const status = typeof transaction.status === 'string' ? transaction.status.toLowerCase() : '';
@@ -95,7 +113,9 @@ export async function POST(request: Request) {
 
   if (status === 'pending') {
     const now = Math.floor(Date.now() / 1000);
-    const result: CheckoutStatusResult = { status: now > claims.invoiceExpiresAt ? 'expired' : 'pending' };
+    const result: CheckoutStatusResult = {
+      status: now > claims.invoiceExpiresAt ? 'expired' : 'pending',
+    };
     return NextResponse.json(result, { headers: NO_STORE_HEADERS });
   }
 

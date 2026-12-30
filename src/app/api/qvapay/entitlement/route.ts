@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getSigningSecretOrNull } from '@/lib/qvapay/server';
 import { entitlementFromClaims, verifyEntitlementToken } from '@/lib/qvapay/tokens';
-import { NO_STORE_HEADERS, readJsonObject } from '@/lib/qvapay/http';
+import {
+  isSameOriginRequest,
+  jsonError,
+  NO_STORE_HEADERS,
+  readJsonObject,
+} from '@/lib/qvapay/http';
+import { ENTITLEMENT_RATE_LIMIT, checkRateLimit } from '@/lib/qvapay/rate-limit';
 
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
@@ -12,19 +18,32 @@ export const dynamic = 'force-dynamic';
  * Verifica la firma y caducidad del entitlement guardado en el navegador.
  */
 export async function POST(request: Request) {
-  const body = await readJsonObject(request);
-  if (!body || typeof body.token !== 'string') {
-    return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE_HEADERS });
+  if (!isSameOriginRequest(request)) {
+    return jsonError(403, 'forbidden_origin');
+  }
+
+  const rate = checkRateLimit(request, ENTITLEMENT_RATE_LIMIT);
+  if (!rate.allowed) {
+    return jsonError(429, 'rate_limited', { 'Retry-After': String(rate.retryAfterSeconds) });
+  }
+
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) {
+    return jsonError(parsed.status, parsed.error);
+  }
+  const body = parsed.data;
+  if (typeof body.token !== 'string') {
+    return jsonError(400, 'invalid_request');
   }
 
   const secret = await getSigningSecretOrNull();
   if (!secret) {
-    return NextResponse.json({ error: 'billing_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
+    return jsonError(503, 'billing_unavailable');
   }
 
   const claims = await verifyEntitlementToken(body.token, secret);
   if (!claims) {
-    return NextResponse.json({ error: 'invalid_entitlement' }, { status: 401, headers: NO_STORE_HEADERS });
+    return jsonError(401, 'invalid_entitlement');
   }
 
   return NextResponse.json(
